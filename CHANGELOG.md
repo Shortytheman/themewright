@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## Unreleased
+- README: link to the Full version on itch.io; licence file is now `LICENSE`.
+
+## 0.1.0 (December 2026)
 - Automatic 9-slice margins: lines that change only a little (gradients, noise) stretch; borders, rounded corners and ornaments don't. Adapts to textured art.
 - Background removal for elements on one flat colour, including drop shadows and glows on coloured backgrounds; trimming; scaling.
 - Works on JPEG, upscaled and noisy art: noise is detected and smoothed out before measuring.

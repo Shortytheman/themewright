@@ -30,9 +30,11 @@ Tested on Godot 4.7. Editor only: nothing is added to your exported game.
 - **A ready Theme** for every Button, Panel, LineEdit and ProgressBar, with readable text colours.
 - Tiled textured middles, a live preview with real controls, and a command line.
 
+**Get Themewright Full on itch.io:** https://shortytheman.itch.io/themewright. All three tools are also sold together as a bundle, linked from that page.
+
 ## More free tools for Godot 4
 - [Spritelift](https://github.com/Shortytheman/spritelift): clean up AI-generated sprite sheets (soft background removal, grid cutting)
 - [Tilewright](https://github.com/Shortytheman/tilewright): make any texture tile seamlessly
 
 ## License
-MIT, see `LICENSE.txt`.
+MIT, see the `LICENSE` file.
