@@ -17,6 +17,8 @@ const ODD_SHARE: float = 0.012
 const TEXTURED: float = 4.0
 ## Margins this close (share of the larger) are made equal: generated art is almost symmetric.
 const SYMMETRY: float = 0.3
+## ...or this close in pixels (thin frames, where a shadow line or highlight tips the share).
+const SYMMETRY_PX: int = 4
 ## Darkest shade of a coloured background still removed as shadow (share of its brightness).
 const SHADE_MIN: float = 0.3
 ## A step with at least this many clearly changing pixels is never stretched, however big the image
@@ -25,6 +27,10 @@ const ODD_PIXELS: int = 3
 ## Art counts as noisy (JPEG, upscaled, grainy) when this share of the middle steps is not exactly
 ## calm; it is then smoothed before measuring.
 const NOISY: float = 0.015
+## Noisy art with at least this much detail in the middle is tiled, not stretched.
+const NOISY_DETAIL: float = 1.5
+## A textured middle is tiled along an axis only when it is at least this long there.
+const TILE_MIN: int = 12
 
 
 ## Image with its background made transparent, if it has one: when the border pixels share one
@@ -92,7 +98,64 @@ static func remove_background(img: Image, tolerance: float = 0.12) -> Image:
 		if x < w - 1: stack.append(k + 1)
 		if y > 0: stack.append(k - w)
 		if y < h - 1: stack.append(k + w)
+	if shades:
+		_unmix_rim(d, w, h, bg)
 	return Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, d)
+
+
+## The outermost pixels of the art are part background (anti-aliasing, JPEG): a reddish or lilac
+## rim on magenta. Each rim pixel is taken as a mix of the art next to it (an opaque neighbour,
+## further from the background) and the background, and is split back: the art's colour with the
+## art's share as opacity. Opacity is only ever lowered.
+static func _unmix_rim(d: PackedByteArray, w: int, h: int, bg: Vector3) -> void:
+	var src := d.duplicate()
+	for y in h:
+		for x in w:
+			var i := (y * w + x) * 4
+			if src[i + 3] == 0:
+				continue
+			# only the rim: next to a (partly) clear pixel
+			var rim := false
+			for o: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				var nx := x + o.x
+				var ny := y + o.y
+				if nx < 0 or ny < 0 or nx >= w or ny >= h or src[(ny * w + nx) * 4 + 3] < 250:
+					rim = true
+			if not rim:
+				continue
+			var c := Vector3(src[i], src[i + 1], src[i + 2])
+			# the art beside it: opaque pixels within 2 px that are not themselves on the rim side
+			var f := Vector3.ZERO
+			var n := 0
+			for dy in range(-2, 3):
+				for dx in range(-2, 3):
+					var nx := x + dx
+					var ny := y + dy
+					if nx < 0 or ny < 0 or nx >= w or ny >= h:
+						continue
+					var j := (ny * w + nx) * 4
+					if src[j + 3] < 250:
+						continue
+					var fc := Vector3(src[j], src[j + 1], src[j + 2])
+					if fc.distance_to(bg) > c.distance_to(bg) + 8.0:
+						f += fc
+						n += 1
+			if n == 0:
+				continue
+			f /= n
+			var span := bg - f
+			var len2 := span.dot(span)
+			if len2 < 60.0 * 60.0:
+				continue
+			var t := clampf((c - f).dot(span) / len2, 0.0, 1.0)
+			# not a mix with the background (a colour of its own, e.g. a highlight): leave it
+			if (c - (f + span * t)).length() > 40.0:
+				continue
+			d[i] = int(roundf(f.x))
+			d[i + 1] = int(roundf(f.y))
+			d[i + 2] = int(roundf(f.z))
+			var a := (1.0 - t) * 255.0
+			d[i + 3] = int(minf(src[i + 3], a)) if a >= 13.0 else 0
 
 
 ## The image cut to its visible content (alpha above 8).
@@ -113,14 +176,29 @@ static func detect_margins(img: Image, symmetric: bool = true) -> Dictionary:
 	var cols := _profile(src, true)
 	var rows := _profile(src, false)
 	var noisy := _is_noisy(cols) or _is_noisy(rows)
+	var measured := src
 	if noisy:
-		var smooth := blur(src, 2)
-		cols = _profile(smooth, true, true)
-		rows = _profile(smooth, false, true)
+		measured = blur(src, 2)
+		cols = _profile(measured, true, true)
+		rows = _profile(measured, false, true)
 	var mx := _stretch_run(cols)
 	var my := _stretch_run(rows)
 	var w := src.get_width()
 	var h := src.get_height()
+	# pill shapes (round ends as tall as the bar): every row crosses the round ends, so no row
+	# looks calm. Measure the rows only between the side margins then (and columns likewise):
+	# the ends get stretched a little in a taller control, instead of a 2 px sliver of the middle
+	# being stretched into streaks.
+	if mx.x >= 0 and my.y - my.x < h / 3:
+		var band := measured.get_region(Rect2i(mx.x, 0, mx.y - mx.x + 1, h))
+		var my2 := _stretch_run(_profile(band, false, noisy))
+		if my2.x >= 0 and my2.y - my2.x > (my.y - my.x) * 3 / 2 + 2:
+			my = my2
+	if my.x >= 0 and mx.y - mx.x < w / 3:
+		var band := measured.get_region(Rect2i(0, my.x, w, my.y - my.x + 1))
+		var mx2 := _stretch_run(_profile(band, true, noisy))
+		if mx2.x >= 0 and mx2.y - mx2.x > (mx.y - mx.x) * 3 / 2 + 2:
+			mx = mx2
 	var result := {"found": mx.x >= 0 and my.x >= 0, "textured": false, "noisy": noisy}
 	if mx.x < 0:
 		mx = Vector2i(w / 3, w - 1 - w / 3)
@@ -137,10 +215,10 @@ static func detect_margins(img: Image, symmetric: bool = true) -> Dictionary:
 		top += 2
 		bottom += 2
 	if symmetric:
-		if absi(left - right) <= maxi(left, right) * SYMMETRY:
+		if absi(left - right) <= maxi(left, right) * SYMMETRY or absi(left - right) <= SYMMETRY_PX:
 			left = maxi(left, right)
 			right = left
-		if absi(top - bottom) <= maxi(top, bottom) * SYMMETRY:
+		if absi(top - bottom) <= maxi(top, bottom) * SYMMETRY or absi(top - bottom) <= SYMMETRY_PX:
 			top = maxi(top, bottom)
 			bottom = top
 	# keep at least 2 px to stretch
@@ -148,11 +226,16 @@ static func detect_margins(img: Image, symmetric: bool = true) -> Dictionary:
 	right = mini(right, (w - 2) / 2)
 	top = mini(top, (h - 2) / 2)
 	bottom = mini(bottom, (h - 2) / 2)
+	result["width"] = w
+	result["height"] = h
 	result["left"] = left
 	result["right"] = right
 	result["top"] = top
 	result["bottom"] = bottom
-	result["textured"] = _middle_detail(src, Rect2i(left, top, w - left - right, h - top - bottom)) > TEXTURED
+	# grainy art (JPEG, noise) counts as textured too: a small grainy middle stretched across a
+	# wide bar turns into streaks, tiled it stays grain
+	var detail := _middle_detail(src, Rect2i(left, top, w - left - right, h - top - bottom))
+	result["textured"] = detail > TEXTURED or (noisy and detail > NOISY_DETAIL)
 	return result
 
 
@@ -304,6 +387,7 @@ static func render_nine(img: Image, m: Dictionary, size: Vector2i, tile: bool = 
 	var src_y := [0, t, h - b, h]
 	var dst_x := [0, l, size.x - r, size.x]
 	var dst_y := [0, t, size.y - b, size.y]
+	var axes := tile_axes(m) if tile else Vector2i.ZERO
 	for j in 3:
 		for i in 3:
 			var s := Rect2i(src_x[i], src_y[j], src_x[i + 1] - src_x[i], src_y[j + 1] - src_y[j])
@@ -312,10 +396,12 @@ static func render_nine(img: Image, m: Dictionary, size: Vector2i, tile: bool = 
 				continue
 			var piece := src.get_region(s)
 			if piece.get_size() != dsz:
-				if tile and (i == 1 or j == 1):
+				var tile_x := i == 1 and axes.x == 1
+				var tile_y := j == 1 and axes.y == 1
+				# stretch the axes that are not tiled, then repeat along the others
+				piece.resize(piece.get_width() if tile_x else dsz.x, piece.get_height() if tile_y else dsz.y, Image.INTERPOLATE_BILINEAR)
+				if tile_x or tile_y:
 					piece = _tile_to(piece, dsz)
-				else:
-					piece.resize(dsz.x, dsz.y, Image.INTERPOLATE_BILINEAR)
 			out.blit_rect(piece, Rect2i(Vector2i.ZERO, dsz), Vector2i(dst_x[i], dst_y[j]))
 	return out
 
@@ -384,9 +470,84 @@ static func stylebox_body(m: Dictionary, tile: bool) -> PackedStringArray:
 		lines.append("texture_margin_%s = %d.0" % [side, m[side]])
 	if tile:
 		# 2 = TILE_FIT: repeat, scaled so whole copies fit
-		lines.append("axis_stretch_horizontal = 2")
-		lines.append("axis_stretch_vertical = 2")
+		var axes := tile_axes(m)
+		if axes.x:
+			lines.append("axis_stretch_horizontal = 2")
+		if axes.y:
+			lines.append("axis_stretch_vertical = 2")
 	return lines
+
+
+## Before a middle is repeated, its slow light change (parchment darker at the bottom, wood lighter
+## on one side) is evened out along each tiled axis, or every repeat starts with a hard step.
+## Whole lines are scaled (sides included, they repeat too); the middle line keeps its brightness.
+static func even_middle(img: Image, m: Dictionary) -> Image:
+	var src := rgba(img)
+	var axes := tile_axes(m)
+	var w := src.get_width()
+	var h := src.get_height()
+	var l: int = m["left"]
+	var r: int = m["right"]
+	var t: int = m["top"]
+	var b: int = m["bottom"]
+	var d := src.get_data()
+	for axis in 2:
+		if (axes.x if axis == 0 else axes.y) == 0:
+			continue
+		# axis 0: columns l..w-r-1 repeat; axis 1: rows t..h-b-1
+		var a0 := l if axis == 0 else t
+		var a1 := (w - r) if axis == 0 else (h - b)
+		var n := a1 - a0
+		if n < 4:
+			continue
+		var means := PackedFloat32Array()
+		means.resize(n)
+		for k in n:
+			var s := 0.0
+			var c := 0
+			var across := range(t, h - b) if axis == 0 else range(l, w - r)
+			for j: int in across:
+				var p := ((j * w + a0 + k) if axis == 0 else ((a0 + k) * w + j)) * 4
+				s += 0.2126 * d[p] + 0.7152 * d[p + 1] + 0.0722 * d[p + 2]
+				c += 1
+			means[k] = s / maxi(1, c)
+		# least-squares line through the line means
+		var mk := (n - 1) / 2.0
+		var mv := 0.0
+		for k in n:
+			mv += means[k]
+		mv /= n
+		var num := 0.0
+		var den := 0.0
+		for k in n:
+			num += (k - mk) * (means[k] - mv)
+			den += (k - mk) * (k - mk)
+		var slope := num / maxf(den, 1e-6)
+		if mv < 1.0 or absf(slope * n) < 0.02 * mv:
+			continue
+		for k in n:
+			var f := mv / maxf(1.0, mv + slope * (k - mk))
+			var count := h if axis == 0 else w
+			for j in count:
+				var p := ((j * w + a0 + k) if axis == 0 else ((a0 + k) * w + j)) * 4
+				for ch in 3:
+					d[p + ch] = clampi(roundi(d[p + ch] * f), 0, 255)
+	return Image.create_from_data(w, h, false, Image.FORMAT_RGBA8, d)
+
+
+## Which axes of a textured middle to tile (x, y): only an axis with a middle of at least
+## TILE_MIN px, and not across a long thin element (a bar or wide button repeats its texture
+## along its length; across it, repeating a short middle shows as stacked copies).
+static func tile_axes(m: Dictionary) -> Vector2i:
+	var w: int = m.get("width", 0)
+	var h: int = m.get("height", 0)
+	var mid_w := w - int(m["left"]) - int(m["right"])
+	var mid_h := h - int(m["top"]) - int(m["bottom"])
+	if w == 0 or h == 0:
+		return Vector2i(1, 1)
+	var across_x := 1 if mid_w >= TILE_MIN and h < w * 3 else 0
+	var across_y := 1 if mid_h >= TILE_MIN and w < h * 3 else 0
+	return Vector2i(across_x, across_y)
 
 
 static func save_text(path: String, text: String) -> void:

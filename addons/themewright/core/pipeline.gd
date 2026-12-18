@@ -77,6 +77,7 @@ static func run(opts: Options) -> Dictionary:
 	DirAccess.make_dir_recursive_absolute(Slice.abs_path(opts.output_dir))
 
 	# Full: missing button states from the normal button
+	var generated_from := images.size()
 	if Edition.FULL and opts.states and "button" in roles:
 		var normal := images[roles.find("button")]
 		var states := _full_script("states.gd")
@@ -87,6 +88,7 @@ static func run(opts: Options) -> Dictionary:
 
 	var used := {}
 	var styles_paths := {}
+	var button_margins := {}
 	for i in images.size():
 		var role := roles[i]
 		var name := role
@@ -97,9 +99,18 @@ static func run(opts: Options) -> Dictionary:
 			used[role] = 1
 		var img := images[i]
 		var m := Slice.detect_margins(img, opts.symmetric)
+		# generated states have the normal button's shape: same margins (no repeat notches)
+		if role in ["button_hover", "button_pressed", "button_disabled"] and i >= generated_from and button_margins.size() > 0 and img.get_size() == images[roles.find("button")].get_size():
+			var keep_textured: bool = m["textured"]
+			m = button_margins.duplicate()
+			m["textured"] = keep_textured
+		if role == "button":
+			button_margins = m
 		if not m["found"]:
 			report["warnings"].append("%s: no plain middle to stretch; margins set to thirds." % name)
 		var tile: bool = Edition.FULL and opts.tile_textured and m["textured"]
+		if tile:
+			img = Slice.even_middle(img, m)
 		var png := opts.output_dir.path_join("%s_%s.png" % [prefix, name])
 		var style := opts.output_dir.path_join("%s_%s.tres" % [prefix, name])
 		img.save_png(Slice.abs_path(png))
@@ -184,7 +195,10 @@ static func _colors(elements: Array) -> Dictionary:
 				colors["Button/colors/font_disabled_color"] = Color(text, 0.5)
 				colors["OptionButton/colors/font_color"] = text
 			"panel":
-				colors["Label/colors/font_color"] = text
+				# tooltips sit on the panel; plain Labels may sit anywhere (a HUD on a dark game), so a
+				# dark text colour goes on the PanelLabel variation, not on every Label
+				colors["TooltipLabel/colors/font_color"] = text
+				colors["PanelLabel/colors/font_color"] = text
 			"field":
 				colors["LineEdit/colors/font_color"] = text
 				colors["LineEdit/colors/font_placeholder_color"] = Color(text, 0.5)
@@ -214,8 +228,11 @@ static func _memory_style(img: Image, m: Dictionary, tile: bool, role: String) -
 	sb.texture_margin_right = m["right"]
 	sb.texture_margin_bottom = m["bottom"]
 	if tile:
-		sb.axis_stretch_horizontal = StyleBoxTexture.AXIS_STRETCH_MODE_TILE_FIT
-		sb.axis_stretch_vertical = StyleBoxTexture.AXIS_STRETCH_MODE_TILE_FIT
+		var axes := Slice.tile_axes(m)
+		if axes.x:
+			sb.axis_stretch_horizontal = StyleBoxTexture.AXIS_STRETCH_MODE_TILE_FIT
+		if axes.y:
+			sb.axis_stretch_vertical = StyleBoxTexture.AXIS_STRETCH_MODE_TILE_FIT
 	if role == "button_pressed":
 		sb.content_margin_top = int(m["top"]) + 2
 		sb.content_margin_bottom = maxi(0, int(m["bottom"]) - 2)
